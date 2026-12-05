@@ -190,6 +190,12 @@ input,textarea,[contenteditable],[contenteditable] *{-webkit-user-select:text;us
     <div class="over on" id="setupOver">
       <div class="card">
         <div class="kicker">対局設定</div>
+        <div class="lbl">対戦モード</div>
+        <div class="seg" id="segMd" role="radiogroup" aria-label="対戦モード">
+          <button role="radio" data-v="1">CPU 対戦</button>
+          <button role="radio" data-v="2">二人対戦</button>
+        </div>
+        <div id="cpuOpts">
         <div class="lbl">難易度</div>
         <div class="seg" id="segLv" role="radiogroup" aria-label="難易度">
           <button role="radio" data-v="1">やさしい</button>
@@ -200,6 +206,7 @@ input,textarea,[contenteditable],[contenteditable] *{-webkit-user-select:text;us
         <div class="seg" id="segSd" role="radiogroup" aria-label="あなたの石">
           <button role="radio" data-v="1">● 黒（先手）</button>
           <button role="radio" data-v="2">○ 白（後手）</button>
+        </div>
         </div>
         <button class="go" id="start">対局開始</button>
       </div>
@@ -553,11 +560,11 @@ const reduceMotion = window.matchMedia
 let G = null;            // 対局状態
 let busy = false;        // CPU 思考中
 let cells = [];          // 盤面 DOM のキャッシュ
-let pickLv = 2, pickSd = BLACK;
+let pickLv = 2, pickSd = BLACK, pickMd = 1;
 
-function newGame(humanColor, level) {
+function newGame(humanColor, level, pvp) {
   return {
-    board: initialBoard(), turn: BLACK, human: humanColor, level: level,
+    board: initialBoard(), turn: BLACK, human: humanColor, level: level, pvp: !!pvp,
     over: false, last: -1, tip: -1, message: "", info: null,
     log: [], history: [], delays: {},
   };
@@ -585,11 +592,15 @@ function newGame(humanColor, level) {
   $("files").innerHTML = FILES.map(function (f) { return "<span>" + f + "</span>"; }).join("");
 })();
 
+/** 今の手番を人が打つか（二人対戦なら常に人） */
+function humanTurn(g) { return g.pvp || g.turn === g.human; }
+const sideName = function (side) { return side === BLACK ? "黒" : "白"; };
+
 /* ---- 描画 ---- */
 function render() {
   const g = G;
   const cs = counts(g.board), bl = cs[0], wh = cs[1];
-  const legal = (g.over || g.turn !== g.human) ? [] : genMoves(g.board, g.turn);
+  const legal = (g.over || !humanTurn(g)) ? [] : genMoves(g.board, g.turn);
   const legalSet = new Set(legal);
 
   for (let sq = 0; sq < 64; sq++) {
@@ -622,7 +633,7 @@ function render() {
       v === BLACK ? " 黒" : v === WHITE ? " 白" : canPlay ? " 着手可能" : " 空き"));
   }
 
-  $("sub").textContent = "vs CPU — " + LEVELS[g.level].name;
+  $("sub").textContent = g.pvp ? "二人対戦" : "vs CPU — " + LEVELS[g.level].name;
   $("remain").textContent = "残り " + String(64 - bl - wh).padStart(2, "0") + " マス";
 
   const raw = evaluate(g.board, BLACK);
@@ -631,35 +642,42 @@ function render() {
   $("meter").style.width = pct + "%";
 
   // 形勢を言葉でも出す（バーの向きだけだと石数と取り違えやすい）
-  const lead = g.human === BLACK ? pct - 50 : 50 - pct;
+  // 二人対戦では黒側から見た形勢を「黒/白」で表す
+  const lead = (g.pvp || g.human === BLACK) ? pct - 50 : 50 - pct;
+  const names = g.pvp ? ["黒", "白"] : ["あなた", "CPU"];
   $("edge").textContent = g.over ? "—"
     : Math.abs(lead) < 4 ? "互角"
-    : (lead > 0 ? "あなた" : "CPU") + (Math.abs(lead) > 25 ? "が優勢" : "がやや良し");
+    : (lead > 0 ? names[0] : names[1]) + (Math.abs(lead) > 25 ? "が優勢" : "がやや良し");
 
-  $("sL").textContent = "● " + String(bl).padStart(2, "0") + (g.human === BLACK ? " YOU" : " CPU");
-  $("sR").textContent = (g.human === WHITE ? "YOU " : "CPU ") + String(wh).padStart(2, "0") + " ○";
+  const tagL = g.pvp ? " 黒" : (g.human === BLACK ? " YOU" : " CPU");
+  const tagR = g.pvp ? "白 " : (g.human === WHITE ? "YOU " : "CPU ");
+  $("sL").textContent = "● " + String(bl).padStart(2, "0") + tagL;
+  $("sR").textContent = tagR + String(wh).padStart(2, "0") + " ○";
   $("sM").textContent = g.over ? "終局"
+    : g.pvp ? sideName(g.turn) + "の番"
     : busy ? "CPU 思考中…" : (g.turn === g.human ? "あなたの番" : "CPU の番");
 
   $("note").textContent = g.message || (g.info
     ? "CPU " + sqName(g.last) + " — " + (g.info.exact ? "完全読み切り" : g.info.depth + "手読み")
       + " / " + g.info.nodes.toLocaleString() + " 局面 / " + g.info.ms + "ms"
+    : g.pvp && g.log.length ? sideName(g.turn) + "の番です"
     : "空きマスの ○ をタップして着手");
 
   $("moves").innerHTML = g.log.length
     ? g.log.map(function (e) {
-        return '<span class="' + (e.side === g.human ? "me" : "") + '">'
+        return '<span class="' + ((g.pvp || e.side === g.human) ? "me" : "") + '">'
              + (e.side === BLACK ? "●" : "○") + sqName(e.sq) + "</span>";
       }).join("")
     : "棋譜はまだありません";
 
   $("undo").disabled = busy || !g.history.length;
-  $("hint").disabled = busy || g.over || g.turn !== g.human;
+  $("hint").disabled = busy || g.over || !humanTurn(g);
   $("renew").disabled = busy;
 
   if (g.over) {
     $("rB").textContent = bl; $("rW").textContent = wh;
     $("rV").textContent = bl === wh ? "引き分け"
+      : g.pvp ? (bl > wh ? "黒" : "白") + "の勝ち"
       : ((bl > wh) === (g.human === BLACK) ? "あなたの勝ち" : "CPU の勝ち");
     $("resultOver").classList.add("on");
   } else {
@@ -711,14 +729,14 @@ function commit(sq, info) {
 }
 
 function play(sq) {
-  if (busy || G.over || G.turn !== G.human) return;
+  if (busy || G.over || !humanTurn(G)) return;
   if (genMoves(G.board, G.turn).indexOf(sq) < 0) return;
   commit(sq, null);
 }
 
 /* ---- CPU の手番 ---- */
 function maybeCpu() {
-  if (G.over || G.turn === G.human || busy) return;
+  if (G.over || humanTurn(G) || busy) return;
   busy = true;
   render();
   // 「思考中」を描画してから探索に入る（探索は同期処理なので画面が固まらないように）
@@ -737,13 +755,13 @@ $("undo").addEventListener("click", function () {
     const h = G.history.pop();
     G.board = h.board; G.turn = h.turn; G.last = h.last; G.log = h.log;
     G.over = false; G.message = ""; G.tip = -1; G.info = null; G.delays = {};
-    if (G.turn === G.human && genMoves(G.board, G.turn).length) break;
+    if (humanTurn(G) && genMoves(G.board, G.turn).length) break;
   }
   render();
 });
 
 $("hint").addEventListener("click", function () {
-  if (busy || G.over || G.turn !== G.human) return;
+  if (busy || G.over || !humanTurn(G)) return;
   const r = chooseMove(G.board, G.turn, LEVELS[3]);
   G.tip = r.move;
   G.message = "おすすめは " + sqName(r.move);
@@ -778,6 +796,10 @@ function wireSeg(id, get, set) {
   });
 }
 function paintSeg() {
+  Array.prototype.forEach.call($("segMd").children, function (b) {
+    b.setAttribute("aria-checked", String(+b.dataset.v === pickMd));
+  });
+  $("cpuOpts").hidden = pickMd === 2;      // 二人対戦では難易度・手番の選択は不要
   Array.prototype.forEach.call($("segLv").children, function (b) {
     b.setAttribute("aria-checked", String(+b.dataset.v === pickLv));
   });
@@ -785,12 +807,13 @@ function paintSeg() {
     b.setAttribute("aria-checked", String(+b.dataset.v === pickSd));
   });
 }
+wireSeg("segMd", null, function (v) { pickMd = v; });
 wireSeg("segLv", null, function (v) { pickLv = v; });
 wireSeg("segSd", null, function (v) { pickSd = v; });
 
 $("start").addEventListener("click", function () {
   Sfx.ready();                       // 音声はこのユーザー操作の中でしか解錠できない
-  G = newGame(pickSd, pickLv);
+  G = newGame(pickSd, pickLv, pickMd === 2);
   for (const c of cells) { c.btn.dataset.v = "0"; c.btn.classList.remove("has"); c.flip.classList.remove("white"); }
   $("setupOver").classList.remove("on");
   render();
